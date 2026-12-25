@@ -1,0 +1,77 @@
+name: Build Windows Portable
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          $ver = '1.4.304.1'
+          $url = "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan_sdk.exe?Human=true"
+          $exe = Join-Path $env:RUNNER_TEMP 'vulkan_sdk.exe'
+          $sdk = Join-Path $env:RUNNER_TEMP 'VULKAN_SDK'
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          Start-Process -FilePath $exe -Wait -NoNewWindow -ArgumentList @(
+            '--root', $sdk,
+            '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+          )
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw 'glslc.exe missing after Vulkan SDK install' }
+          "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & "$sdk\Bin\glslc.exe" --version
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -B build -A x64 -DS2_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = 'package/s2-portable-win64'
+          New-Item -ItemType Directory -Force -Path "$pkg/voices" | Out-Null
+          $exe = Get-ChildItem -Path build -Recurse -Filter 's2.exe' | Select-Object -First 1
+          if (-not $exe) { throw 's2.exe not found in build output' }
+          Copy-Item $exe.FullName "$pkg/s2.exe"
+          Get-ChildItem -Path build -Recurse -Filter 'ggml*.dll' | ForEach-Object {
+            Copy-Item $_.FullName "$pkg/$($_.Name)" -Force
+          }
+          # MSVC OpenMP runtime has no static version; bundle it if present.
+          $vcomp = Get-ChildItem -Path 'C:\Program Files\Microsoft Visual Studio' -Recurse -Filter 'vcomp140.dll' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if ($vcomp) { Copy-Item $vcomp.FullName "$pkg/vcomp140.dll" -Force }
+          Copy-Item 'tokenizer.json' "$pkg/tokenizer.json"
+          Copy-Item 'LICENSE.md' "$pkg/LICENSE.md"
+          Copy-Item 'README-PORTABLE.txt' "$pkg/README-PORTABLE.txt"
+          Copy-Item 'download-model.bat' "$pkg/download-model.bat"
+          Copy-Item 'start-server.bat' "$pkg/start-server.bat"
+          Copy-Item 'voices/.gitkeep' "$pkg/voices/.gitkeep"
+          Get-ChildItem -Recurse $pkg | ForEach-Object { Write-Host $_.FullName }
+          Compress-Archive -Path 'package/s2-portable-win64' -DestinationPath 's2-portable-win64.zip' -Force
+          $zip = Get-Item 's2-portable-win64.zip'
+          Write-Host ("zip size MB: {0:N2}" -f ($zip.Length / 1MB))
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: s2-portable-win64
+          path: s2-portable-win64.zip
+          if-no-files-found: error
