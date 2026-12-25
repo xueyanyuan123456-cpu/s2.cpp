@@ -58,6 +58,27 @@ static bool parse_log_level(const std::string& value, s2::LogLevel& out) {
     return false;
 }
 
+// Directory containing the executable (UTF-8, trailing slash included),
+// so portable defaults do not depend on the current working directory.
+static std::string exe_dir() {
+#ifdef _WIN32
+    std::vector<wchar_t> buf(32768);
+    DWORD n = GetModuleFileNameW(NULL, buf.data(), (DWORD)buf.size());
+    if (n == 0 || n >= buf.size()) return std::string();
+    std::wstring path(buf.data(), n);
+    size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return std::string();
+    path.resize(slash + 1);
+    int size = WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, NULL, 0, NULL, NULL);
+    if (size <= 0) return std::string();
+    std::vector<char> utf8(size);
+    WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, utf8.data(), size, NULL, NULL);
+    return std::string(utf8.data());
+#else
+    return std::string();
+#endif
+}
+
 void print_uso() {
     safe_print("Usage: s2 [options]\n");
     safe_print("Options:\n");
@@ -141,9 +162,12 @@ int main(int argc, char** argv) {
     fs::u8arguments u8guard(argc, argv);
 
     s2::PipelineParams params;
-    params.model_path = "model.gguf";
-    params.tokenizer_path = "tokenizer.json";
-    params.output_path = "out.wav";
+    const std::string base_dir = exe_dir();
+    params.model_path = base_dir + "s2-pro-q8_0.gguf";
+    params.tokenizer_path = base_dir + "tokenizer.json";
+    params.output_path = base_dir + "out.wav";
+    params.voice_storage_dir = base_dir + "voices";
+    bool tokenizer_explicit = false;
     params.text = u8"Hello world";
     params.gpu_device = -1;
     params.backend_type = s2::BackendType::CPU;
@@ -156,7 +180,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if      (arg == "-m"  || arg == "--model")        { if (i+1 < argc) params.model_path        = argv[++i]; }
-        else if (arg == "-t"  || arg == "--tokenizer")    { if (i+1 < argc) params.tokenizer_path    = argv[++i]; }
+        else if (arg == "-t"  || arg == "--tokenizer")    { if (i+1 < argc) { params.tokenizer_path = argv[++i]; tokenizer_explicit = true; } }
         else if (arg == "-text" || arg == "--text")       { if (i+1 < argc) params.text               = argv[++i]; }
         else if (arg == "-pa" || arg == "--prompt-audio") { if (i+1 < argc) params.prompt_audio_path = argv[++i]; }
         else if (arg == "-pt" || arg == "--prompt-text")  { if (i+1 < argc) params.prompt_text        = argv[++i]; }
@@ -279,7 +303,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (params.tokenizer_path == "tokenizer.json") {
+    if (!tokenizer_explicit) {
         std::string model_path = params.model_path;
         size_t slash = model_path.find_last_of("/\\");
         if (slash != std::string::npos) {

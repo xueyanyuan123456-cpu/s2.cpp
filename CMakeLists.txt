@@ -1,5 +1,17 @@
 cmake_minimum_required(VERSION 3.14)
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
 project(s2cpp LANGUAGES C CXX)
+
+# Portable Windows build: static MSVC runtime (/MT) and static ggml,
+# so the package needs no VC++ redistributable install.
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(GGML_STATIC ON CACHE BOOL "" FORCE)
+set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 
 if (WIN32)
     add_definitions(-DWIN32_LEAN_AND_MEAN)
